@@ -11,6 +11,7 @@ services:
       WAFUI_USERNAME: ${WAFUI_USERNAME:-admin}
       WAFUI_PASSWORD: ${WAFUI_PASSWORD:?set WAFUI_PASSWORD in .env}
       CROWDSEC_CONTAINER: ${CROWDSEC_CONTAINER:-crowdsec}
+      WAFUI_API_TOKEN: ${WAFUI_API_TOKEN:-}
     ports:
       - "${WAFUI_BIND:-127.0.0.1:8080}:8080"
     volumes:

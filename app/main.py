@@ -40,6 +40,7 @@ DATA = Path(os.environ.get("WAFUI_DATA_DIR", "/data"))
 USERNAME = os.environ.get("WAFUI_USERNAME", "admin")
 PASSWORD = os.environ.get("WAFUI_PASSWORD", "")
 SNAPSHOT_SECONDS = int(os.environ.get("WAFUI_SNAPSHOT_SECONDS", "300"))
+API_TOKEN = os.environ.get("WAFUI_API_TOKEN", "")  # optional: read-only access to /api/summary
 
 MANAGED_NAME = "custom/waf-ui"
 MANAGED_FILE = CONF / "appsec-configs" / "waf-ui-managed.yaml"
@@ -1243,6 +1244,54 @@ def bouncer_prune(body: BouncerPrune, _: str = Depends(require_user)) -> dict:
             cscli("bouncers", "delete", *stale, "--ignore-missing")
             invalidate("bouncers", "bouncer_metrics")
     return {"ok": True, "names": stale, "applied": body.apply}
+
+
+# ---- read-only summary for dashboards
+def require_token(request: Request) -> None:
+    """Static token, sent as `X-API-Token` or `Authorization: Bearer`. Only /api/summary accepts it."""
+    if not API_TOKEN:
+        raise HTTPException(404, "not found")
+    sent = request.headers.get("x-api-token", "")
+    auth = request.headers.get("authorization", "")
+    if not sent and auth.lower().startswith("bearer "):
+        sent = auth[7:].strip()
+    if not hmac.compare_digest(sent.encode(), API_TOKEN.encode()):
+        raise HTTPException(401, "invalid token")
+
+
+@app.get("/api/summary")
+def summary(_: None = Depends(require_token)) -> dict:
+    """Flat status figures for dashboard widgets. Changes nothing and exposes no rule or event detail."""
+    try:
+        running = _docker.containers.get(CONTAINER).status == "running"
+    except docker.errors.DockerException:
+        running = False
+    out: dict[str, Any] = {
+        "status": "running" if running else "down", "waf_requests": 0, "waf_blocked": 0, "blocked_24h": 0,
+        "rules_active": 0, "rules_disabled": 0, "custom_rules": 0,
+        "bouncers_connected": 0, "bouncers_total": 0, "bouncers": "0/0", "pending_changes": len(pending_list()),
+    }
+    if not running:
+        return out
+    try:
+        m = live_metrics()
+        rules = all_rules()
+        allb = registered_bouncers()
+        seen = _last_seen(allb)
+        own = [b for b in allb if not b.get("auto_created")]
+        connected = sum(1 for b in own if time.time() - seen.get(b.get("name", ""), 0) < 600)
+        cutoff = time.time() - 86400
+        out.update({
+            "waf_requests": int(m["engine"].get("processed", 0)), "waf_blocked": int(m["engine"].get("blocked", 0)),
+            "blocked_24h": sum(1 for e in waf_events("24h") if _epoch(e["time"]) >= cutoff),
+            "rules_active": sum(1 for r in rules if r["installed"] and r["band"] and not r["disabled"]),
+            "rules_disabled": sum(1 for r in rules if r["disabled"]),
+            "custom_rules": sum(1 for r in rules if r["custom"]),
+            "bouncers_connected": connected, "bouncers_total": len(own), "bouncers": f"{connected}/{len(own)}",
+        })
+    except CSError:
+        out["status"] = "degraded"  # container is up but cscli did not answer (e.g. still starting)
+    return out
 
 
 @app.get("/healthz")

@@ -64,6 +64,49 @@ Open the address from `WAFUI_BIND` and sign in.
 | `WAFUI_UID` | `1000` | Owner of the config folder |
 | `DOCKER_GID` | none, required | Group of `/var/run/docker.sock` |
 | `WAFUI_BIND` | `127.0.0.1:8080` | Address and port to publish on |
+| `WAFUI_API_TOKEN` | empty (disabled) | Token for the read-only `/api/summary` endpoint |
+
+## Dashboard widget
+
+Set `WAFUI_API_TOKEN` to enable `GET /api/summary`, a read-only endpoint with flat status
+figures. The token is accepted only there, as an `X-API-Token` header or a bearer token.
+
+    {"status": "running", "waf_requests": 51234, "waf_blocked": 420, "blocked_24h": 37,
+     "rules_active": 244, "rules_disabled": 1, "custom_rules": 2,
+     "bouncers_connected": 3, "bouncers_total": 3, "bouncers": "3/3", "pending_changes": 0}
+
+`status` is `running`, `degraded` (container up, `cscli` not answering) or `down`. The `waf_*`
+counters restart from zero when CrowdSec restarts.
+
+Example for [Homepage](https://gethomepage.dev/) with its `customapi` widget:
+
+    - CrowdSec WAF:
+        href: https://waf.example.com
+        icon: crowdsec
+        widget:
+          type: customapi
+          url: http://waf-ui-host:8080/api/summary
+          refreshInterval: 60000
+          headers:
+            X-API-Token: your-token
+          mappings:
+            - field: status
+              label: CrowdSec
+              remap:
+                - value: running
+                  to: Running
+                - value: degraded
+                  to: Starting
+                - any: true
+                  to: Down
+            - field: blocked_24h
+              label: Blocked 24h
+              format: number
+            - field: rules_active
+              label: Active rules
+              format: number
+            - field: bouncers
+              label: Bouncers
 
 ## How it works
 
