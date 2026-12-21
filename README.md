@@ -37,7 +37,7 @@ bouncers. The two run well side by side.
 
 ## Install
 
-    git clone <this repository> && cd crowdsec-waf-ui
+    git clone https://github.com/yurividal/Crowdsec-WAF-UI.git && cd Crowdsec-WAF-UI
     cp .env.example .env && chmod 600 .env    # fill in the values
     docker compose up -d --build
 
