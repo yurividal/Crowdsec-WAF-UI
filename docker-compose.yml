@@ -1,0 +1,21 @@
+# CrowdSec WAF UI. Settings come from the .env file next to this one (see .env.example).
+services:
+  crowdsec-waf-ui:
+    build: .
+    image: crowdsec-waf-ui:local
+    container_name: crowdsec-waf-ui
+    restart: unless-stopped
+    # owner of the CrowdSec config folder : group that owns /var/run/docker.sock
+    user: "${WAFUI_UID:-1000}:${DOCKER_GID:?set DOCKER_GID in .env}"
+    environment:
+      WAFUI_USERNAME: ${WAFUI_USERNAME:-admin}
+      WAFUI_PASSWORD: ${WAFUI_PASSWORD:?set WAFUI_PASSWORD in .env}
+      CROWDSEC_CONTAINER: ${CROWDSEC_CONTAINER:-crowdsec}
+    ports:
+      - "${WAFUI_BIND:-127.0.0.1:8080}:8080"
+    volumes:
+      # the CrowdSec config folder, mounted at /etc/crowdsec so the hub symlinks inside it resolve
+      - ${CROWDSEC_CONFIG_PATH:?set CROWDSEC_CONFIG_PATH in .env}:/etc/crowdsec
+      # used to run cscli and crowdsec -t in the CrowdSec container and to restart it
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./data:/data

@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CrowdSec WAF</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 2l12 4v9c0 8-5 13-12 15C9 28 4 23 4 15V6z' fill='%23f6821f'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/style.css?v=3">
+</head>
+<body>
+<div id="login" class="login hidden">
+  <form id="login-form" class="login-card">
+    <div class="brand big"><span class="shield"></span>CrowdSec WAF</div>
+    <p class="muted">Sign in to manage rule sets, rules and custom rules.</p>
+    <label>Username<input id="login-user" autocomplete="username" required></label>
+    <label>Password<input id="login-pass" type="password" autocomplete="current-password" required></label>
+    <div id="login-error" class="error-text"></div>
+    <button class="btn primary wide" type="submit">Sign in</button>
+  </form>
+</div>
+
+<div id="shell" class="shell hidden">
+  <aside class="sidebar">
+    <div class="brand"><span class="shield"></span>CrowdSec WAF</div>
+    <nav id="nav">
+      <a href="#/overview" data-view="overview">Overview</a>
+      <a href="#/sets" data-view="sets">Rule sets</a>
+      <a href="#/rules" data-view="rules">Rules</a>
+      <a href="#/custom" data-view="custom">Custom rules</a>
+      <a href="#/events" data-view="events">Events</a>
+      <a href="#/bouncers" data-view="bouncers">Bouncers</a>
+      <a href="#/config" data-view="config">Configuration</a>
+    </nav>
+    <div class="sidebar-foot">
+      <div id="engine-pill" class="pill">checking</div>
+      <button id="logout" class="btn ghost small">Sign out</button>
+    </div>
+  </aside>
+  <main>
+    <div id="deploy-bar" class="deploy-bar hidden">
+      <span id="deploy-text"></span>
+      <button id="deploy-open" class="btn primary small">Review and deploy</button>
+    </div>
+    <div id="notice" class="notice hidden"></div>
+    <div id="view"></div>
+  </main>
+</div>
+
+<div id="overlay" class="overlay hidden"></div>
+<div id="toasts" class="toasts"></div>
+<script src="/static/app.js?v=3"></script>
+</body>
+</html>
