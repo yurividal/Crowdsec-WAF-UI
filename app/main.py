@@ -610,7 +610,7 @@ def parse_custom(path: Path) -> dict:
 
 
 # --------------------------------------------------------------------------- web app
-app = FastAPI(title="CrowdSec WAF UI", version="0.2.0", docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="CrowdSec WAF UI", version="0.2.1", docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(SessionMiddleware, secret_key=_session_secret(), session_cookie="wafui_session",
                    max_age=12 * 3600, same_site="strict", https_only=False)
 
