@@ -75,7 +75,9 @@ function barList(items, labelOf, emptyText) {
     h("div", { class: "right" }, fmt(i.n)))));
 }
 function barChart(buckets, values, step) {
-  const W = 900, H = 190, padL = 34, padB = 22, padT = 8;
+  // drawn at roughly the on-screen width so labels are not squeezed on phones
+  const narrow = window.innerWidth <= 820;
+  const W = narrow ? Math.max(300, window.innerWidth - 52) : 900, H = 190, padL = 34, padB = 22, padT = 8;
   const max = Math.max(...values, 1);
   const svg = s("svg", { viewBox: `0 0 ${W} ${H}`, class: "chart", preserveAspectRatio: "none" });
   for (let g = 0; g <= 3; g++) {
@@ -91,7 +93,7 @@ function barChart(buckets, values, step) {
     r.append(s("title", {}, `${new Date(buckets[i] * 1000).toLocaleString()}: ${v}`));
     svg.append(r);
   });
-  const every = Math.max(1, Math.ceil(buckets.length / 8));
+  const every = Math.max(1, Math.ceil(buckets.length / (narrow ? 4 : 8)));
   buckets.forEach((b, i) => {
     if (i % every) return;
     const d = new Date(b * 1000);
@@ -155,6 +157,8 @@ async function refreshStatus() {
   const pill = $("#engine-pill");
   pill.className = "pill " + (STATUS.crowdsec_running ? "ok" : "bad");
   pill.textContent = STATUS.crowdsec_running ? "CrowdSec running" : "CrowdSec not running";
+  $("#engine-dot").className = "dot " + (STATUS.crowdsec_running ? "ok" : "bad");
+  $("#engine-dot").title = pill.textContent;
   const n = STATUS.pending.length;
   $("#deploy-bar").classList.toggle("hidden", n === 0);
   $("#deploy-text").textContent = n === 1 ? "1 change is saved but not live yet." : `${n} changes are saved but not live yet.`;
@@ -692,6 +696,32 @@ async function viewConfig(root) {
         h("li", null, `Rule hit counters are sampled every ${Math.round(d.snapshot_seconds / 60)} minutes and kept by this UI, so history survives CrowdSec restarts.`))));
 }
 
+// ---------------------------------------------------------------- small-screen helpers
+function setMenu(open) {
+  document.body.classList.toggle("nav-open", open);
+  $("#menu-btn").setAttribute("aria-expanded", open ? "true" : "false");
+}
+$("#menu-btn").addEventListener("click", () => setMenu(!document.body.classList.contains("nav-open")));
+$("#scrim").addEventListener("click", () => setMenu(false));
+$("#nav").addEventListener("click", () => setMenu(false));
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") setMenu(false); });
+// On phones each table row is shown as a card, so every cell needs its column title.
+function labelTables(root) {
+  root.querySelectorAll("table").forEach((table) => {
+    const heads = [...table.querySelectorAll("thead th")].map((th) => th.textContent.trim());
+    table.querySelectorAll("tbody tr").forEach((tr) => {
+      [...tr.children].forEach((td, i) => {
+        if (td.hasAttribute("colspan")) return;
+        if (td.querySelector(".rname")) td.classList.add("main-cell");
+        else if (heads[i] && td.getAttribute("data-label") !== heads[i]) td.setAttribute("data-label", heads[i]);
+      });
+    });
+  });
+}
+for (const id of ["#view", "#overlay"]) {
+  new MutationObserver(() => labelTables($(id))).observe($(id), { childList: true, subtree: true });
+}
+
 // ---------------------------------------------------------------- router
 async function route() {
   const [path, query] = (location.hash.slice(2) || "overview").split("?");
@@ -699,6 +729,9 @@ async function route() {
   const params = new URLSearchParams(query || "");
   const view = parts[0];
   document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.view === view));
+  const current = document.querySelector("#nav a.active");
+  $("#page-title").textContent = current ? current.textContent : "";
+  setMenu(false);
   const root = $("#view");
   if (!root.children.length) root.replaceChildren(h("div", { class: "empty" }, "Loading"));
   try {

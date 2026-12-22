@@ -123,3 +123,65 @@ pre{background:#0b0f19;border:1px solid var(--line);border-radius:8px;padding:12
   animation:sp .7s linear infinite;vertical-align:-2px;margin-right:6px}
 @keyframes sp{to{transform:rotate(360deg)}}
 ul.plain{margin:0;padding-left:18px}ul.plain li{margin-bottom:5px}
+
+/* ---- small screens: top bar with a slide-in menu, single-column layout, tables as stacked cards */
+.topbar,.scrim{display:none}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--muted);flex:none}
+.dot.ok{background:var(--ok)}.dot.bad{background:var(--bad)}
+.menu-btn{background:transparent;border:1px solid var(--line);border-radius:8px;width:40px;height:40px;padding:0;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;cursor:pointer;flex:none}
+.menu-btn span{display:block;width:18px;height:2px;background:var(--text);border-radius:2px}
+@media(max-width:820px){
+  .shell{display:block}
+  .topbar{display:flex;align-items:center;gap:12px;position:sticky;top:0;z-index:15;background:#0b0f19;
+    border-bottom:1px solid var(--line);padding:8px 12px}
+  .topbar .brand{padding:0;font-size:14px}
+  .topbar-title{flex:1;text-align:right;color:var(--muted);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .sidebar{position:fixed;left:0;top:0;bottom:0;height:auto;width:min(270px,82vw);z-index:30;transform:translateX(-102%);
+    transition:transform .18s ease;overflow-y:auto}
+  .nav-open .sidebar{transform:none}
+  .nav-open .scrim{display:block;position:fixed;inset:0;background:rgba(5,8,14,.6);z-index:25}
+  nav a{padding:13px 12px;font-size:15px}
+  main{padding:14px 12px 70px}
+  h1{font-size:19px}
+  .page-head{align-items:stretch;gap:10px}
+  .page-head .grow{flex:1 1 100%}
+  .tiles{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .tile .value{font-size:21px}
+  .cols2,.cols3,.editor{grid-template-columns:minmax(0,1fr)}
+  .card{padding:13px}
+  .table-card{padding:0}
+  input,select,textarea{font-size:16px}           /* below 16px iOS zooms the page on focus */
+  .toolbar input[type=search]{min-width:0;flex:1 1 100%}
+  .toolbar select{flex:1 1 140px;min-width:0}
+  .seg{max-width:100%}
+  .deploy-bar{flex-wrap:wrap;position:sticky;top:57px;z-index:10}
+  .deploy-bar span{flex:1 1 100%}
+  .deploy-bar .btn{flex:1}
+  .kv{grid-template-columns:1fr;gap:1px 0}
+  .kv div:nth-child(even){margin-bottom:9px}
+  .cond{grid-template-columns:minmax(0,1fr)}
+  .cond input,.cond select{width:100%}
+  .modal{width:100vw;max-height:100dvh;margin:auto 0 0;border-radius:14px 14px 0 0;border-width:1px 0 0}
+  .drawer{width:100vw;border-left:0}
+  .m-head{padding:12px 14px}.m-body{padding:14px}
+  .m-foot{flex-wrap:wrap;padding:12px 14px}.m-foot .btn{flex:1}
+  .toasts{left:10px;right:10px;bottom:10px}.toast{max-width:none}
+  .rdesc{white-space:normal;max-width:none}
+  .set-stats{gap:10px}
+  .chart{height:170px}
+  .empty{padding:22px 12px}
+  /* tables: one card per row; cells carry their column title in data-label (set by app.js) */
+  table,tbody{display:block;width:100%}
+  thead{display:none}
+  tr{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:11px 12px;border-bottom:1px solid #212a3e}
+  td{border:0;padding:0;min-width:0;overflow-wrap:anywhere}
+  td:empty{display:none}
+  td[data-label]{flex:1 1 100%;display:flex;justify-content:space-between;align-items:center;gap:14px;text-align:right}
+  td[data-label]::before{content:attr(data-label);color:var(--muted);font-size:12px;text-transform:uppercase;
+    letter-spacing:.04em;text-align:left;flex:none}
+  td.main-cell,td[colspan]{flex:1 1 100%;display:block;text-align:left;order:-1}
+  td.main-cell::before{content:none}
+  td select{max-width:60vw}
+  tr.click:hover td{background:transparent}
+}
