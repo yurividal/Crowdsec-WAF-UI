@@ -22,6 +22,11 @@ bouncers. The two run well side by side.
 - **Rules:** search every rule, switch it off, or change its action (block, captcha, log only).
 - **Custom rules:** a form with live YAML preview, or raw YAML. CrowdSec validates each rule
   before it is saved.
+- **Log collections:** install, update and remove the parser and scenario collections for your
+  services, with search across the hub.
+- **Scenarios:** see which ones raise alerts, install or remove individual ones, and switch a
+  scenario to simulation mode (alerts only, no bans).
+- **Parsers:** a read-only view of what each log source delivers and how much of it is parsed.
 - **Bouncers:** list them with state and reported statistics, add, disable, enable and delete
   them, and clean up stale entries.
 - **Statistics:** requests inspected and blocked, hits per rule over time, top rules, targets

@@ -237,7 +237,8 @@ async function viewSets(root) {
   const d = await api("/api/sets");
   const groups = [["rules", "Rule sets", "Collections of WAF rules from the CrowdSec hub."],
     ["crs", "OWASP Core Rule Set", "The generic ModSecurity rule set and its application plugins."],
-    ["bot", "Bot challenge", "Bot detection and challenge components. Several are listed by name in acquis.yaml."]];
+    ["bot", "Bot challenge", "Bot detection and challenge components. Several are listed by name in acquis.yaml."],
+    ["logs", "Log collections", "Parsers and detection scenarios for a service's logs. These do not contain WAF rules."]];
   const card = (st) => {
     const act = async (action, btn) => {
       btn.disabled = true; btn.replaceChildren(h("span", { class: "spin" }), action === "remove" ? "Removing" : "Working");
@@ -251,7 +252,10 @@ async function viewSets(root) {
       buttons.push(h("button", {
         class: "btn small danger", disabled: st.pinned,
         title: st.pinned ? "Listed in COLLECTIONS in the CrowdSec compose file; CrowdSec reinstalls it at every start." : "",
-        onclick: (e) => { if (confirm(`Remove ${st.name}? Its rules stop being available after the next deploy.`)) act("remove", e.currentTarget); },
+        onclick: (e) => {
+          const what = st.kind === "logs" ? "CrowdSec stops parsing and detecting with it after the next deploy." : "Its rules stop being available after the next deploy.";
+          if (confirm(`Remove ${st.name}? ${what}`)) act("remove", e.currentTarget);
+        },
       }, "Remove"));
     } else buttons.push(h("button", { class: "btn small primary", onclick: (e) => act("install", e.currentTarget) }, "Install"));
     return h("div", { class: "card set-card" },
@@ -263,7 +267,11 @@ async function viewSets(root) {
         st.update_available ? h("span", { class: "badge warn" }, "Update available") : null,
         st.pinned ? h("span", { class: "badge info", title: "Listed in COLLECTIONS in the CrowdSec compose file" }, "Pinned by compose") : null,
         st.tainted ? h("span", { class: "badge warn" }, "Modified locally") : null),
-      h("div", { class: "set-stats" },
+      st.kind === "logs" ? h("div", { class: "set-stats" },
+        h("span", null, h("b", null, fmt(st.parsers)), " parsers"),
+        h("span", null, h("b", null, fmt(st.scenarios)), " scenarios"),
+        st.includes ? h("span", null, h("b", null, fmt(st.includes)), " included collections") : null)
+      : h("div", { class: "set-stats" },
         h("span", null, h("b", null, fmt(st.rules_total)), " rules"),
         st.installed ? h("span", null, h("b", null, fmt(st.rules_active)), " active") : null,
         st.rules_disabled ? h("span", null, h("b", null, fmt(st.rules_disabled)), " disabled by you") : null,
@@ -273,13 +281,29 @@ async function viewSets(root) {
         st.rules_total ? h("a", { class: "btn small", href: "#/rules?set=" + encodeURIComponent(st.name) }, "View rules") : null,
         h("span", { class: "grow" }), buttons));
   };
-  root.replaceChildren(pageHead("Rule sets", "Install or remove collections of WAF rules. Changes go live when you deploy."),
-    ...groups.map(([kind, title, sub]) => {
-      const items = d.sets.filter((x) => x.kind === kind);
-      if (!items.length) return null;
-      return h("div", { style: "margin-bottom:22px" }, h("h2", { style: "margin-bottom:2px" }, title),
-        h("p", { class: "muted", style: "margin:0 0 10px" }, sub), h("div", { class: "grid cols3" }, items.map(card)));
-    }).filter(Boolean));
+  const section = ([kind, title, sub]) => {
+    const all = d.sets.filter((x) => x.kind === kind);
+    if (!all.length) return null;
+    const grid = h("div", { class: "grid cols3" });
+    if (kind !== "logs") { grid.append(...all.map(card)); }
+    // the hub lists far more log collections than anyone installs: show installed ones, search for the rest
+    const installed = all.filter((x) => x.installed);
+    const more = h("span", { class: "muted" });
+    const draw = (q) => {
+      q = q.trim().toLowerCase();
+      const found = q ? all.filter((x) => !x.installed && (x.name.toLowerCase().includes(q) || x.description.toLowerCase().includes(q))) : [];
+      grid.replaceChildren(...installed.map(card), ...found.slice(0, 30).map(card));
+      more.textContent = q ? `${found.length} available match${found.length === 1 ? "" : "es"}${found.length > 30 ? ", showing 30" : ""}`
+        : `${installed.length} installed, ${all.length - installed.length} more available in the hub`;
+    };
+    const tools = kind === "logs" ? h("div", { class: "toolbar" },
+      h("input", { type: "search", placeholder: "Search the hub for more, e.g. nginx, sshd, traefik", oninput: (e) => draw(e.target.value) }), more) : null;
+    if (kind === "logs") draw("");
+    return h("div", { style: "margin-bottom:22px" }, h("h2", { style: "margin-bottom:2px" }, title),
+      h("p", { class: "muted", style: "margin:0 0 10px" }, sub), tools, grid);
+  };
+  root.replaceChildren(pageHead("Rule sets", "Install or remove collections from the CrowdSec hub. Changes go live when you deploy.", refreshHubButton()),
+    ...groups.map(section).filter(Boolean));
 }
 
 // ---------------------------------------------------------------- rules
@@ -550,6 +574,122 @@ async function viewEvents(root) {
   draw();
 }
 
+// ---------------------------------------------------------------- scenarios
+function refreshHubButton() {
+  const b = h("button", { class: "btn", title: "Download the current hub index so new items and updates show up" }, "Refresh hub");
+  b.addEventListener("click", async () => {
+    b.disabled = true; b.replaceChildren(h("span", { class: "spin" }), "Refreshing");
+    try { const r = await api("/api/hub/refresh", {}); toast(r.updates ? `Hub refreshed. ${r.updates} installed item${r.updates === 1 ? " has" : "s have"} an update.` : "Hub refreshed. Everything installed is up to date."); }
+    catch (e) { toast(e.message, true); }
+    route();
+  });
+  return b;
+}
+const sf = { q: "", state: "installed", all: false };
+async function scenarioDetail(sc) {
+  openOverlay(drawer(sc.name, h("div", { class: "muted" }, "Loading")));
+  let d;
+  try { d = await api("/api/scenarios/detail?name=" + encodeURIComponent(sc.name)); } catch (e) { toast(e.message, true); closeOverlay(); return; }
+  openOverlay(drawer(sc.name, h("div", null,
+    h("div", { class: "kv" },
+      h("div", null, "Description"), h("div", null, sc.description || "-"),
+      h("div", null, "State"), h("div", null, !sc.installed ? "Not installed" : sc.simulated ? "Simulation: alerts only, no bans" : "Enforcing"),
+      h("div", null, "Source"), h("div", null, sc.local ? "Local file" : "CrowdSec hub" + (sc.version ? ", v" + sc.version : "")),
+      h("div", null, "Collections"), h("div", null, sc.collections.join(", ") || "-"),
+      h("div", null, "Alerts"), h("div", null, `${fmt(sc.alerts)} recorded by CrowdSec`),
+      h("div", null, "Since last start"), h("div", null, `${fmt(sc.events)} matching events, ${fmt(sc.overflows)} triggers`)),
+    h("h2", null, "Recent alerts"),
+    d.alerts.length ? h("table", null, h("thead", null, h("tr", null, ["When", "Source", "Network", "Events", "Outcome"].map((x) => h("th", null, x)))),
+      h("tbody", null, d.alerts.map((a) => h("tr", null,
+        h("td", { class: "nowrap muted" }, ago(a.time)), h("td", { class: "mono" }, a.value),
+        h("td", { class: "muted" }, `${a.country} ${a.as_name}`), h("td", null, fmt(a.events)),
+        h("td", null, a.simulated ? h("span", { class: "badge warn" }, "Simulated") : a.decision ? h("span", { class: "badge bad" }, a.decision) : h("span", { class: "muted" }, "no decision"))))))
+      : h("p", { class: "muted" }, sc.installed ? "No alerts recorded for this scenario." : "Install it to start detecting."),
+    h("h2", { style: "margin-top:16px" }, "Scenario source"), h("pre", null, d.yaml || "Source not available."))));
+}
+async function viewScenarios(root) {
+  const d = await api("/api/scenarios");
+  const body = h("tbody");
+  const count = h("span", { class: "muted" });
+  const act = async (name, action, btn) => {
+    btn.disabled = true;
+    try { await changed(api("/api/scenarios/action", { name, action }), `${name}: ${action} done. Deploy to make it live.`); } catch (e) { /* toast shown */ }
+    route();
+  };
+  const draw = () => {
+    const q = sf.q.toLowerCase();
+    const rows = d.scenarios.filter((x) => (!q || x.name.toLowerCase().includes(q) || x.description.toLowerCase().includes(q))
+      && (sf.state === "all" || (sf.state === "installed" && x.installed) || (sf.state === "available" && !x.installed)
+        || (sf.state === "simulated" && x.simulated) || (sf.state === "alerts" && x.alerts > 0)));
+    count.textContent = `${rows.length} scenario${rows.length === 1 ? "" : "s"}`;
+    const shown = sf.all ? rows : rows.slice(0, 100);
+    body.replaceChildren(...shown.map((x) => {
+      const sw = toggle(x.installed && !x.simulated, async (on, input) => {
+        try { await changed(api("/api/scenarios/simulation", { name: x.name, simulated: !on })); x.simulated = !on; draw(); }
+        catch (e) { input.checked = !on; }
+      }, !x.installed, x.installed ? "On: bans are enforced. Off: simulation, alerts only." : "Install it first");
+      const btn = !x.installed ? h("button", { class: "btn small primary", onclick: (e) => { e.stopPropagation(); act(x.name, "install", e.currentTarget); } }, "Install")
+        : h("span", null,
+          x.update_available ? h("button", { class: "btn small", onclick: (e) => { e.stopPropagation(); act(x.name, "upgrade", e.currentTarget); } }, "Update") : null, " ",
+          h("button", { class: "btn small danger", onclick: (e) => { e.stopPropagation(); if (confirm(`Remove scenario ${x.name}?`)) act(x.name, "remove", e.currentTarget); } }, "Remove"));
+      return h("tr", { class: "click" + (x.installed && !x.simulated ? "" : " off"), onclick: () => scenarioDetail(x) },
+        h("td", null, sw),
+        h("td", null, h("div", { class: "rname" }, x.name), h("div", { class: "rdesc", title: x.description }, x.description),
+          h("div", { style: "margin-top:3px" },
+            x.simulated ? h("span", { class: "badge warn" }, "Simulation") : null,
+            x.local ? h("span", { class: "badge accent" }, "Local") : null,
+            x.tainted ? h("span", { class: "badge warn" }, "Modified locally") : null,
+            x.update_available ? h("span", { class: "badge info" }, "Update available") : null,
+            !x.installed ? h("span", { class: "badge" }, "Not installed") : null)),
+        h("td", { class: "muted" }, x.collections.map(short).join(", ") || "-"),
+        h("td", { class: "right" }, h("b", null, fmt(x.alerts))),
+        h("td", { class: "right" }, fmt(x.events)),
+        h("td", { class: "right nowrap" }, btn));
+    }));
+    if (!rows.length) body.append(h("tr", null, h("td", { colspan: 6, class: "empty" }, "No scenario matches these filters.")));
+    else if (!sf.all && rows.length > shown.length) body.append(h("tr", null, h("td", { colspan: 6, class: "empty" },
+      h("button", { class: "btn small", onclick: () => { sf.all = true; draw(); } }, `Show all ${rows.length}`))));
+  };
+  root.replaceChildren(
+    pageHead("Scenarios", "Detection rules that watch parsed logs and raise alerts. An alert normally ends in a ban.", refreshHubButton()),
+    d.simulation_global ? h("div", { class: "notice" }, "Global simulation is on in simulation.yaml: no scenario bans anything except those switched on here.") : null,
+    h("div", { class: "toolbar" },
+      h("input", { type: "search", placeholder: "Search by name or description", value: sf.q, oninput: (e) => { sf.q = e.target.value; sf.all = false; draw(); } }),
+      h("select", { onchange: (e) => { sf.state = e.target.value; sf.all = false; draw(); } },
+        [["installed", "Installed"], ["simulated", "In simulation"], ["alerts", "With alerts"], ["available", "Available in the hub"], ["all", "All"]]
+          .map(([v, l]) => h("option", { value: v, selected: sf.state === v }, l))),
+      count),
+    h("div", { class: "card table-card" }, h("table", null, h("thead", null, h("tr", null,
+      ["Bans", "Scenario", "Collection", "Alerts", "Events since start", ""].map((x, i) => h("th", { class: i === 3 || i === 4 ? "right" : "" }, x)))), body)),
+    h("p", { class: "muted" }, "Switch Bans off to put a scenario in simulation mode: it keeps raising alerts, but nobody is banned. Use it to see what a scenario would do before trusting it, or to quiet one that hits legitimate users. Changes go live when you deploy."));
+  draw();
+}
+
+// ---------------------------------------------------------------- parsers (read-only)
+async function viewParsers(root) {
+  const d = await api("/api/parsers");
+  const pct = (a, b) => b ? Math.round((100 * a) / b) + "%" : "-";
+  const STAGE = { "s00-raw": "1. Raw format", "s01-parse": "2. Service log", "s02-enrich": "3. Enrichment" };
+  root.replaceChildren(
+    pageHead("Parsers", "How CrowdSec reads your logs. Shown for diagnosis; parsers are installed and removed through their collection."),
+    h("div", { class: "card table-card", style: "margin-bottom:14px" }, h("table", null,
+      h("thead", null, h("tr", null, ["Log source", "Lines read", "Parsed", "Unparsed", "Whitelisted", "Sent to scenarios"].map((x, i) => h("th", { class: i ? "right" : "" }, x)))),
+      h("tbody", null, d.sources.length ? d.sources.map((x) => h("tr", null,
+        h("td", { class: "mono" }, x.source), h("td", { class: "right" }, fmt(x.reads)),
+        h("td", { class: "right" }, `${fmt(x.parsed)} (${pct(x.parsed, x.reads)})`), h("td", { class: "right" }, fmt(x.unparsed)),
+        h("td", { class: "right" }, fmt(x.whitelisted)), h("td", { class: "right" }, fmt(x.poured))))
+        : h("tr", null, h("td", { colspan: 6, class: "empty" }, "No log source has delivered lines since CrowdSec started."))))),
+    h("p", { class: "muted", style: "margin:-4px 0 18px" }, "Counters start again when CrowdSec restarts. A source with zero lines read is misconfigured or idle. Unparsed lines are normal for services whose parser only matches specific events, such as failed logins."),
+    h("div", { class: "card table-card" }, h("table", null,
+      h("thead", null, h("tr", null, ["Parser", "Stage", "Collection", "Lines seen", "Parsed", "Unparsed"].map((x, i) => h("th", { class: i > 2 ? "right" : "" }, x)))),
+      h("tbody", null, d.parsers.map((x) => h("tr", null,
+        h("td", null, h("div", { class: "rname" }, x.name), h("div", { class: "rdesc" }, x.description),
+          x.local ? h("span", { class: "badge accent" }, "Local") : null),
+        h("td", { class: "muted nowrap" }, STAGE[x.stage] || x.stage || "-"),
+        h("td", { class: "muted" }, x.collections.map(short).join(", ") || "-"),
+        h("td", { class: "right" }, fmt(x.hits)), h("td", { class: "right" }, fmt(x.parsed)), h("td", { class: "right" }, fmt(x.unparsed))))))));
+}
+
 // ---------------------------------------------------------------- bouncers
 const BSTATE = { connected: ["ok", "Connected"], idle: ["warn", "Idle"], stale: ["bad", "Stale"], never: ["", "Never connected"], disabled: ["", "Disabled"] };
 function showKey(name, key) {
@@ -741,6 +881,8 @@ async function route() {
     else if (view === "custom" && parts[1] === "edit") await viewCustomEdit(root, parts[2]);
     else if (view === "custom") await viewCustom(root);
     else if (view === "events") await viewEvents(root);
+    else if (view === "scenarios") await viewScenarios(root);
+    else if (view === "parsers") await viewParsers(root);
     else if (view === "bouncers") await viewBouncers(root);
     else if (view === "config") await viewConfig(root);
     else await viewOverview(root);

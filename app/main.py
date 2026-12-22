@@ -610,7 +610,7 @@ def parse_custom(path: Path) -> dict:
 
 
 # --------------------------------------------------------------------------- web app
-app = FastAPI(title="CrowdSec WAF UI", version="0.2.1", docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="CrowdSec WAF UI", version="0.3.0", docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(SessionMiddleware, secret_key=_session_secret(), session_cookie="wafui_session",
                    max_age=12 * 3600, same_site="strict", https_only=False)
 
@@ -752,8 +752,7 @@ def sets(_: str = Depends(require_user)) -> dict:
         c = idx.get(it["name"]) or {}
         rnames = c.get("appsec-rules") or []
         cfgs = c.get("appsec-configs") or []
-        if not rnames and not cfgs and "appsec" not in it["name"]:
-            continue
+        is_waf = bool(rnames or cfgs or "appsec" in it["name"])
         st = it.get("status") or ""
         installed = st.startswith("enabled")
         member = [rules[n] for n in rnames if n in rules]
@@ -766,7 +765,11 @@ def sets(_: str = Depends(require_user)) -> dict:
             "rules_disabled": sum(1 for r in member if r["disabled"]),
             "rules_not_loaded": sum(1 for r in member if r["installed"] and not r["band"]),
             "hits_live": sum(r["hits_live"] for r in member),
-            "kind": "bot" if "bot-challenge" in it["name"] else ("crs" if "crs" in it["name"] else "rules"),
+            # collections without WAF content: log parsers and detection scenarios for one service
+            "parsers": len(c.get("parsers") or []) + len(c.get("postoverflows") or []),
+            "scenarios": len(c.get("scenarios") or []), "includes": len(c.get("collections") or []),
+            "kind": "logs" if not is_waf else
+                    "bot" if "bot-challenge" in it["name"] else ("crs" if "crs" in it["name"] else "rules"),
         })
     out.sort(key=lambda s: (not s["installed"], s["name"]))
     return {"sets": out}
@@ -783,7 +786,7 @@ def set_action(body: SetAction, _: str = Depends(require_user)) -> dict:
     if body.action not in ("install", "remove", "upgrade"):
         raise HTTPException(400, "bad action")
     if body.action == "remove" and name in _pinned():
-        raise HTTPException(409, "This rule set is listed in the COLLECTIONS variable of the CrowdSec compose file, "
+        raise HTTPException(409, "This collection is listed in the COLLECTIONS variable of the CrowdSec compose file, "
                                  "so CrowdSec reinstalls it at every start. Remove it there first.")
     with _exec_lock:
         if body.action == "remove":
@@ -799,7 +802,7 @@ def set_action(body: SetAction, _: str = Depends(require_user)) -> dict:
         else:
             cscli("collections", "upgrade", name)
     invalidate()
-    pending_add(f"{body.action.capitalize()} rule set {name}")
+    pending_add(f"{body.action.capitalize()} collection {name}")
     return {"ok": True}
 
 
@@ -1025,6 +1028,197 @@ def pending_discard(_: str = Depends(require_user)) -> dict:
     """Forget the list only; files already written stay as they are."""
     pending_clear()
     return {"ok": True}
+
+
+# ---- scenarios, parsers, hub
+_SCENARIO_NAME = re.compile(r"^[A-Za-z0-9_.\-]+(/[A-Za-z0-9_.\-]+)?$")  # local scenarios have no author part
+SIMULATION_FILE = CONF / "simulation.yaml"
+
+
+def check_scenario_name(name: str) -> str:
+    if not _SCENARIO_NAME.match(name):
+        raise HTTPException(400, "invalid scenario name")
+    return name
+
+
+def simulation_state() -> dict:
+    """simulation.yaml: `simulation` is the global switch, `exclusions` lists the scenarios that differ from it."""
+    try:
+        d = yaml.safe_load(read_conf(SIMULATION_FILE)) or {}
+    except (OSError, yaml.YAMLError):
+        d = {}
+    return {"global": bool(d.get("simulation")), "exclusions": [str(x) for x in d.get("exclusions") or []]}
+
+
+def _is_simulated(name: str, sim: dict) -> bool:
+    return (name in sim["exclusions"]) != sim["global"]
+
+
+def _members(kind: str) -> dict[str, list[str]]:
+    """Item name -> installed collections that contain it."""
+    idx = hub_index().get("collections") or {}
+    installed = {c["name"] for c in cached("collections", 20, lambda: (cscli_json("collections", "list", "-a") or {})
+                                           .get("collections") or []) if (c.get("status") or "").startswith("enabled")}
+    out: dict[str, list[str]] = {}
+    for cname, c in idx.items():
+        if cname in installed:
+            for item in c.get(kind) or []:
+                out.setdefault(item, []).append(cname)
+    return out
+
+
+def _metric(kind: str) -> dict:
+    return cached(f"metric:{kind}", 20, lambda: (cscli_json("metrics", "show", kind) or {}).get(kind) or {})
+
+
+@app.get("/api/scenarios")
+def scenarios_list(_: str = Depends(require_user)) -> dict:
+    listing = cached("scenarios", 30, lambda: (cscli_json("scenarios", "list", "-a") or {}).get("scenarios") or [])
+    sim = simulation_state()
+    member = _members("scenarios")
+    alerts, live = _metric("alerts"), _metric("scenarios")
+    out = []
+    for it in listing:
+        st = it.get("status") or ""
+        installed = st.startswith("enabled")
+        name = it["name"]
+        lv = live.get(name) or {}
+        out.append({
+            "name": name, "description": it.get("description") or "", "installed": installed,
+            "local": "local" in st, "tainted": "tainted" in st, "update_available": installed and "update-available" in st,
+            "version": it.get("local_version") or "", "collections": member.get(name, []),
+            "simulated": installed and _is_simulated(name, sim),
+            "alerts": int(alerts.get(name, 0)) if installed else 0,
+            "events": int(lv.get("pour", 0)), "overflows": int(lv.get("overflow", 0)),
+        })
+    out.sort(key=lambda x: (not x["installed"], -x["alerts"], x["name"].lower()))
+    return {"scenarios": out, "simulation_global": sim["global"]}
+
+
+@app.get("/api/scenarios/detail")
+def scenario_detail(name: str, _: str = Depends(require_user)) -> dict:
+    name = check_scenario_name(name)
+    listing = cached("scenarios", 30, lambda: (cscli_json("scenarios", "list", "-a") or {}).get("scenarios") or [])
+    it = next((x for x in listing if x["name"] == name), None)
+    if not it:
+        raise HTTPException(404, "unknown scenario")
+    text = ""
+    if it.get("local_path"):
+        try:
+            text = read_conf(Path(it["local_path"]))
+        except OSError:
+            text = ""
+    if not text:
+        content = ((hub_index().get("scenarios") or {}).get(name) or {}).get("content")
+        if content:
+            try:
+                text = base64.b64decode(content).decode("utf-8", "replace")
+            except ValueError:
+                text = ""
+    recent = []
+    if (it.get("status") or "").startswith("enabled"):
+        for a in cscli_json("alerts", "list", "-s", name, "-l", "25") or []:
+            src = a.get("source") or {}
+            dec = (a.get("decisions") or [{}])[0]
+            recent.append({"id": a.get("id"), "time": a.get("created_at"), "value": src.get("value") or src.get("ip") or "",
+                           "country": src.get("cn") or "", "as_name": src.get("as_name") or "",
+                           "events": a.get("events_count") or 0, "simulated": bool(a.get("simulated")),
+                           "decision": f"{dec.get('type')} {dec.get('duration')}" if dec.get("type") else ""})
+    return {"yaml": text, "alerts": recent}
+
+
+class ScenarioAction(BaseModel):
+    name: str
+    action: str  # install | remove | upgrade
+
+
+class ScenarioSim(BaseModel):
+    name: str
+    simulated: bool
+
+
+@app.post("/api/scenarios/action")
+def scenario_action(body: ScenarioAction, _: str = Depends(require_user)) -> dict:
+    name = check_scenario_name(body.name)
+    if body.action not in ("install", "remove", "upgrade"):
+        raise HTTPException(400, "bad action")
+    with _exec_lock:
+        if body.action == "remove":
+            owners = _members("scenarios").get(name, [])
+            if owners:
+                raise HTTPException(409, f"This scenario is part of {', '.join(owners)}. Removing it alone would be undone "
+                                         "by the next collection update. Put it in simulation mode instead, or remove the collection.")
+            if "/" not in name:
+                raise HTTPException(409, "This is a local scenario file. Put it in simulation mode, or delete the file by hand.")
+            cscli("scenarios", "remove", name)
+        elif body.action == "install":
+            cscli("scenarios", "install", name)
+        else:
+            cscli("scenarios", "upgrade", name)
+        ok, err = validate_config()
+        if not ok and body.action == "remove":
+            cscli("scenarios", "install", name)
+            invalidate()
+            raise HTTPException(409, f"Removing it would break the configuration, so it was restored. CrowdSec said: {err}")
+    invalidate()
+    pending_add(f"{body.action.capitalize()} scenario {name}")
+    return {"ok": True}
+
+
+@app.post("/api/scenarios/simulation")
+def scenario_simulation(body: ScenarioSim, _: str = Depends(require_user)) -> dict:
+    """Simulation mode: the scenario still raises alerts, but its decisions are marked simulated and not enforced."""
+    name = check_scenario_name(body.name)
+    listing = cached("scenarios", 30, lambda: (cscli_json("scenarios", "list", "-a") or {}).get("scenarios") or [])
+    if not any(x["name"] == name and (x.get("status") or "").startswith("enabled") for x in listing):
+        raise HTTPException(409, "This scenario is not installed.")
+    with _exec_lock:
+        sim = simulation_state()
+        if _is_simulated(name, sim) != body.simulated:
+            # with the global switch on, the exclusion list means the opposite, so the command is inverted
+            verb = "enable" if body.simulated != sim["global"] else "disable"
+            out = cscli("simulation", verb, name)
+            # cscli reports some refusals on stderr with exit code 0, so check the result instead
+            if _is_simulated(name, simulation_state()) != body.simulated:
+                raise HTTPException(502, f"CrowdSec did not change the simulation state. {_last_error(out)}".strip())
+    pending_add(f"{'Simulate' if body.simulated else 'Enforce'} scenario {name}")
+    return {"ok": True}
+
+
+@app.get("/api/parsers")
+def parsers_view(_: str = Depends(require_user)) -> dict:
+    """Read-only: installed parsers with their counters, and what each log source delivers."""
+    listing = cached("parsers", 30, lambda: (cscli_json("parsers", "list") or {}).get("parsers") or [])
+    member = _members("parsers")
+    stats = _metric("parsers")
+    parsers = []
+    for it in listing:
+        name = it["name"]
+        st = stats.get(name) or {}
+        path = it.get("local_path") or ""
+        stage = Path(path).parent.name if path else ""
+        parsers.append({"name": name, "description": it.get("description") or "", "stage": stage,
+                        "version": it.get("local_version") or "", "local": "local" in (it.get("status") or ""),
+                        "collections": member.get(name, []), "hits": int(st.get("hits", 0)),
+                        "parsed": int(st.get("parsed", 0)), "unparsed": int(st.get("unparsed", 0))})
+    parsers.sort(key=lambda x: (x["stage"], x["name"].lower()))
+    sources = [{"source": k, "reads": int(v.get("reads", 0)), "parsed": int(v.get("parsed", 0)),
+                "unparsed": int(v.get("unparsed", 0)), "whitelisted": int(v.get("whitelisted", 0)),
+                "poured": int(v.get("pour", 0))}
+               for k, v in sorted(_metric("acquisition").items())]
+    return {"parsers": parsers, "sources": sources}
+
+
+@app.post("/api/hub/refresh")
+def hub_refresh(_: str = Depends(require_user)) -> dict:
+    """Download the current hub index, so newly published items and updates show up."""
+    with _exec_lock:
+        cscli("hub", "update")
+    invalidate()
+    updates = sum(1 for kind, key in (("collections", "collections"), ("scenarios", "scenarios"))
+                  for it in (cscli_json(kind, "list", "-a") or {}).get(key) or []
+                  if (it.get("status") or "").startswith("enabled") and "update-available" in (it.get("status") or ""))
+    return {"ok": True, "updates": updates}
 
 
 # ---- bouncers

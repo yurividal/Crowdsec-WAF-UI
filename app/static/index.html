@@ -5,13 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CrowdSec WAF</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 2l12 4v9c0 8-5 13-12 15C9 28 4 23 4 15V6z' fill='%23f6821f'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="/static/style.css?v=4">
+<link rel="stylesheet" href="/static/style.css?v=6">
 </head>
 <body>
 <div id="login" class="login hidden">
   <form id="login-form" class="login-card">
     <div class="brand big"><span class="shield"></span>CrowdSec WAF</div>
-    <p class="muted">Sign in to manage rule sets, rules and custom rules.</p>
+    <p class="muted">Sign in to manage the WAF, scenarios and bouncers.</p>
     <label>Username<input id="login-user" autocomplete="username" required></label>
     <label>Password<input id="login-pass" type="password" autocomplete="current-password" required></label>
     <div id="login-error" class="error-text"></div>
@@ -35,6 +35,8 @@
       <a href="#/rules" data-view="rules">Rules</a>
       <a href="#/custom" data-view="custom">Custom rules</a>
       <a href="#/events" data-view="events">Events</a>
+      <a href="#/scenarios" data-view="scenarios">Scenarios</a>
+      <a href="#/parsers" data-view="parsers">Parsers</a>
       <a href="#/bouncers" data-view="bouncers">Bouncers</a>
       <a href="#/config" data-view="config">Configuration</a>
     </nav>
@@ -55,6 +57,6 @@
 
 <div id="overlay" class="overlay hidden"></div>
 <div id="toasts" class="toasts"></div>
-<script src="/static/app.js?v=4"></script>
+<script src="/static/app.js?v=6"></script>
 </body>
 </html>
