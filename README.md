@@ -70,6 +70,24 @@ Open the address from `WAFUI_BIND` and sign in.
 | `DOCKER_GID` | none, required | Group of `/var/run/docker.sock` |
 | `WAFUI_BIND` | `127.0.0.1:8080` | Address and port to publish on |
 | `WAFUI_API_TOKEN` | empty (disabled) | Token for the read-only `/api/summary` endpoint |
+| `WAFUI_SERVER_NAME` | `This server` | Name of this server in the switcher |
+| `WAFUI_PEER_TOKEN` | empty (disabled) | Lets another instance of this UI manage this server |
+| `WAFUI_REMOTES` | empty | JSON list of remote instances to manage |
+
+## Several servers
+
+One UI can manage CrowdSec on other servers too. Run this UI next to each CrowdSec, then:
+
+1. On every remote server, set `WAFUI_PEER_TOKEN` to a long random string (`openssl rand -hex 24`).
+2. On the main server, list the remotes in `WAFUI_REMOTES`, on one line:
+
+       WAFUI_REMOTES='[{"id":"edge","name":"Edge","url":"http://10.0.0.5:8080","token":"its peer token"}]'
+
+3. Recreate both containers. A server switcher appears above the menu.
+
+The browser only talks to the main server, which forwards requests and keeps the tokens to itself. Each server
+keeps its own rules, pending changes and deploys. A peer token gives full access and travels with every request:
+use HTTPS or a private network such as a VPN between the servers.
 
 ## Dashboard widget
 

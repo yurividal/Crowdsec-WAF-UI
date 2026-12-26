@@ -44,9 +44,13 @@ function toast(msg, isErr) {
   $("#toasts").append(t);
   setTimeout(() => t.remove(), isErr ? 9000 : 3500);
 }
+let SERVER = localStorage.getItem("wafui-server") || "local";
+let SERVERS = [];
+const serverName = () => { const x = SERVERS.find((v) => v.id === SERVER); return SERVERS.length > 1 && x ? x.name : ""; };
 async function api(path, body) {
-  const opt = body === undefined ? {} :
+  const opt = body === undefined ? { headers: {} } :
     { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  if (SERVER !== "local") opt.headers["X-WAFUI-Server"] = SERVER;
   const res = await fetch(path, { credentials: "same-origin", ...opt });
   let data = null;
   try { data = await res.json(); } catch (e) { /* empty body */ }
@@ -152,9 +156,28 @@ $("#login-form").addEventListener("submit", async (e) => {
 });
 $("#logout").addEventListener("click", async () => { await api("/api/logout", {}); showLogin(); });
 
+async function loadServers() {
+  SERVERS = (await api("/api/servers")).servers;
+  if (!SERVERS.some((x) => x.id === SERVER)) { SERVER = "local"; localStorage.removeItem("wafui-server"); }
+  const pick = $("#server-pick");
+  pick.classList.toggle("hidden", SERVERS.length < 2);
+  $("#server-select").replaceChildren(...SERVERS.map((x) => h("option", { value: x.id }, x.name)));
+  $("#server-select").value = SERVER;
+}
+$("#server-select").addEventListener("change", (e) => {
+  localStorage.setItem("wafui-server", e.target.value);
+  // a rule open in the editor belongs to the server we are leaving
+  if (location.hash.startsWith("#/custom/")) history.replaceState(null, "", "#/custom");
+  location.reload(); // nothing loaded from the previous server can linger
+});
+
 async function refreshStatus() {
-  try { STATUS = await api("/api/status"); } catch (e) { return; }
   const pill = $("#engine-pill");
+  try { STATUS = await api("/api/status"); }
+  catch (e) {
+    if (e.message !== "Signed out") { pill.className = "pill bad"; pill.textContent = "Not reachable"; $("#engine-dot").className = "dot bad"; $("#engine-dot").title = e.message; }
+    return;
+  }
   pill.className = "pill " + (STATUS.crowdsec_running ? "ok" : "bad");
   pill.textContent = STATUS.crowdsec_running ? "CrowdSec running" : "CrowdSec not running";
   $("#engine-dot").className = "dot " + (STATUS.crowdsec_running ? "ok" : "bad");
@@ -184,7 +207,7 @@ $("#deploy-open").addEventListener("click", () => {
   });
   const forget = h("button", { class: "btn ghost", title: "Clears this list only. Files already saved are not reverted." }, "Clear list");
   forget.addEventListener("click", async () => { await api("/api/pending/discard", {}); closeOverlay(); refreshStatus(); });
-  openOverlay(modal("Deploy changes", h("div", null,
+  openOverlay(modal("Deploy changes" + (serverName() ? " on " + serverName() : ""), h("div", null,
     h("p", { class: "muted" }, "CrowdSec checks the whole configuration first. If the check fails, nothing changes. If it passes, CrowdSec is restarted: for about 20 seconds the WAF lets requests through unchecked, and live hit counters start again from zero."),
     list, out), [forget, go]));
 });
@@ -870,7 +893,7 @@ async function route() {
   const view = parts[0];
   document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.view === view));
   const current = document.querySelector("#nav a.active");
-  $("#page-title").textContent = current ? current.textContent : "";
+  $("#page-title").textContent = [serverName(), current ? current.textContent : ""].filter(Boolean).join(" / ");
   setMenu(false);
   const root = $("#view");
   if (!root.children.length) root.replaceChildren(h("div", { class: "empty" }, "Loading"));
@@ -895,6 +918,7 @@ async function boot() {
   try { await api("/api/me"); } catch (e) { return; }
   $("#login").classList.add("hidden");
   $("#shell").classList.remove("hidden");
+  await loadServers();
   META = await api("/api/meta");
   await refreshStatus();
   await route();

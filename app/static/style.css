@@ -185,3 +185,8 @@ ul.plain{margin:0;padding-left:18px}ul.plain li{margin-bottom:5px}
   td select{max-width:60vw}
   tr.click:hover td{background:transparent}
 }
+
+/* server switcher, shown only when remote servers are configured */
+.server-pick{display:flex;flex-direction:column;gap:5px;padding:0 4px;margin:0 0 12px;color:var(--muted);font-size:12px}
+.server-pick.hidden{display:none}
+.server-pick select{width:100%}

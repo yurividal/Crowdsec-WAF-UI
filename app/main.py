@@ -20,6 +20,8 @@ import secrets
 import sqlite3
 import threading
 import time
+import urllib.error
+import urllib.request
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -28,9 +30,10 @@ from typing import Any
 import docker
 import yaml
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware.sessions import SessionMiddleware
 
 # --------------------------------------------------------------------------- settings
@@ -41,6 +44,32 @@ USERNAME = os.environ.get("WAFUI_USERNAME", "admin")
 PASSWORD = os.environ.get("WAFUI_PASSWORD", "")
 SNAPSHOT_SECONDS = int(os.environ.get("WAFUI_SNAPSHOT_SECONDS", "300"))
 API_TOKEN = os.environ.get("WAFUI_API_TOKEN", "")  # optional: read-only access to /api/summary
+SERVER_NAME = os.environ.get("WAFUI_SERVER_NAME", "").strip() or "This server"
+PEER_TOKEN = os.environ.get("WAFUI_PEER_TOKEN", "")  # optional: full access for another instance of this UI
+
+
+def _load_remotes(raw: str) -> dict[str, dict]:
+    """WAFUI_REMOTES: JSON list of {"id", "name", "url", "token"}, one per remote instance of this UI."""
+    if not raw.strip():
+        return {}
+    try:
+        items = json.loads(raw)
+        out: dict[str, dict] = {}
+        for it in items:
+            rid, url = str(it["id"]), str(it["url"]).rstrip("/")
+            if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", rid) or rid == "local" or rid in out:
+                raise ValueError(f"bad or duplicate id '{rid}'")
+            if not re.match(r"https?://[^/@?#]+$", url):
+                raise ValueError(f"url of '{rid}' must look like http://host:port")
+            out[rid] = {"name": str(it.get("name") or rid), "url": url, "token": str(it["token"])}
+        return out
+    except (ValueError, KeyError, TypeError) as exc:
+        raise SystemExit(f"WAFUI_REMOTES is not valid: {exc}") from exc
+
+
+REMOTES = _load_remotes(os.environ.get("WAFUI_REMOTES", ""))
+if PEER_TOKEN and len(PEER_TOKEN) < 24:
+    raise SystemExit("WAFUI_PEER_TOKEN is too short; use at least 24 characters.")
 
 MANAGED_NAME = "custom/waf-ui"
 MANAGED_FILE = CONF / "appsec-configs" / "waf-ui-managed.yaml"
@@ -172,7 +201,7 @@ def pending_clear() -> None:
 def hub_index() -> dict:
     f = CONF / "hub" / ".index.json"
     return cached(f"hubindex:{f.stat().st_mtime if f.exists() else 0}", 3600,
-                  lambda: json.loads(f.read_text()) if f.exists() else {})
+                  lambda: json.loads(read_conf(f)) if f.exists() else {})
 
 
 def appsec_sources() -> list[dict]:
@@ -610,7 +639,57 @@ def parse_custom(path: Path) -> dict:
 
 
 # --------------------------------------------------------------------------- web app
-app = FastAPI(title="CrowdSec WAF UI", version="0.3.0", docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="CrowdSec WAF UI", version="0.4.0", docs_url=None, redoc_url=None, openapi_url=None)
+
+
+# ---- other servers
+# Requests that carry `X-WAFUI-Server: <id>` are answered by that remote instance of this UI. The browser only
+# ever talks to this one, and the remote's token never leaves the backend.
+LOCAL_ONLY = {"/api/login", "/api/logout", "/api/me", "/api/meta", "/api/servers", "/api/summary"}
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_: Any, **__: Any) -> None:
+        return None  # following one could hand the token to another host
+
+
+_remote_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+
+
+def _call_remote(remote: dict, method: str, target: str, body: bytes) -> tuple[int, bytes]:
+    req = urllib.request.Request(remote["url"] + target, method=method, data=body if method != "GET" else None,
+                                 headers={"X-WAFUI-Peer": remote["token"], "Content-Type": "application/json"})
+    try:
+        with _remote_opener.open(req, timeout=20 if method == "GET" else 180) as res:
+            return res.status, res.read()
+    except urllib.error.HTTPError as exc:
+        if exc.code == 401 or 300 <= exc.code < 400:  # a 401 would make the page think our own session ended
+            return 502, json.dumps({"detail": f"{remote['name']} refused the connection (HTTP {exc.code}). Check its peer token."}).encode()
+        return exc.code, exc.read()
+    except OSError as exc:
+        return 502, json.dumps({"detail": f"{remote['name']} is not reachable: {getattr(exc, 'reason', exc)}"}).encode()
+
+
+@app.middleware("http")
+async def _forward_to_remote(request: Request, call_next: Callable) -> Response:
+    sid = request.headers.get("x-wafui-server", "local")
+    path = request.url.path
+    if sid == "local" or not path.startswith("/api/") or path in LOCAL_ONLY:
+        return await call_next(request)
+    try:
+        require_user(request)
+    except HTTPException as exc:
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code)
+    if sid not in REMOTES:
+        return JSONResponse({"detail": "unknown server"}, status_code=404)
+    if request.method not in ("GET", "POST"):
+        return JSONResponse({"detail": "method not allowed"}, status_code=405)
+    target = path + (f"?{request.url.query}" if request.url.query else "")
+    code, data = await run_in_threadpool(_call_remote, REMOTES[sid], request.method, target, await request.body())
+    return Response(data, status_code=code, media_type="application/json")
+
+
+# added after the forwarder, so it wraps it and the session is available there
 app.add_middleware(SessionMiddleware, secret_key=_session_secret(), session_cookie="wafui_session",
                    max_age=12 * 3600, same_site="strict", https_only=False)
 
@@ -618,7 +697,9 @@ _fails: dict[str, list[float]] = {}
 
 
 def require_user(request: Request) -> str:
-    if request.session.get("user") != USERNAME:
+    peer = request.headers.get("x-wafui-peer", "")
+    is_peer = bool(PEER_TOKEN and peer) and hmac.compare_digest(peer.encode(), PEER_TOKEN.encode())
+    if not is_peer and request.session.get("user") != USERNAME:
         raise HTTPException(401, "not signed in")
     # state-changing calls must be JSON from our own page (blocks cross-site form posts)
     if request.method not in ("GET", "HEAD") and "application/json" not in request.headers.get("content-type", ""):
@@ -662,6 +743,11 @@ def logout(request: Request) -> dict:
 @app.get("/api/me")
 def me(user: str = Depends(require_user)) -> dict:
     return {"user": user}
+
+
+@app.get("/api/servers")
+def servers(_: str = Depends(require_user)) -> dict:
+    return {"servers": [{"id": "local", "name": SERVER_NAME}, *({"id": k, "name": v["name"]} for k, v in REMOTES.items())]}
 
 
 @app.get("/api/meta")
